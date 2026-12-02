@@ -1,4 +1,4 @@
-import {Readable} from "stream";
+import {Readable, Writable} from "stream";
 import {injectable} from "tsyringe";
 import {ObjectId} from "bson";
 import got from "got";
@@ -19,13 +19,43 @@ export class AssetStorageProxyDriver implements IAssetDriver {
 
     openUploadStream(_: string, opts: IAssetUploadOpts): IAssetUploadStream {
         const id = new ObjectId();
-        const stream = got.stream.put(this.getUrl(id, opts.extension), {headers: {
+        const request = got.stream.put(this.getUrl(id, opts.extension), {headers: {
                 'Content-Type': opts?.contentType || 'application/octet-stream'
-            }}) as IAssetUploadStream;
+            }});
+        // The 'finish' event of the got request only means that the body has been flushed to the socket,
+        // not that the storage proxy has stored the file. We wait for the response before signaling 'finish'.
+        const response = new Promise<void>((resolve, reject) => {
+            request.once('response', () => {
+                // Drain the response body so the request can complete
+                request.resume();
+                resolve();
+            });
+            // Also emitted for non-2xx responses (HTTPError). Keep listening so later errors don't crash the process.
+            request.on('error', reject);
+        });
+        let ending = false;
+        const stream = new Writable({
+            write: (chunk, encoding, cb) => {
+                request.write(chunk, encoding, cb);
+            },
+            final: cb => {
+                ending = true;
+                request.end();
+                response.then(() => {
+                    stream.id = id;
+                    stream.done = true;
+                    cb();
+                }, cb);
+            },
+            destroy: (err, cb) => {
+                if (!request.destroyed) request.destroy(err || undefined);
+                cb(err);
+            }
+        }) as IAssetUploadStream;
         stream.done = false;
-        stream.on('finish', () => {
-            stream.id = id;
-            stream.done = true;
+        // Propagate request errors that happen while still writing (after final() the callback reports them)
+        response.catch(err => {
+            if (!ending && !stream.destroyed) stream.destroy(err);
         });
         return stream;
     }

@@ -85,7 +85,12 @@ export class Asset extends BaseEntity<IAsset> implements IAsset {
                 extension: this.metadata.extension,
                 metadata: this.metadata,
             });
-            this.stream.pipe(uploaderStream)
+            const source = this.stream;
+            source.on("error", error => {
+                uploaderStream.destroy(error);
+                reject(error.message || error);
+            });
+            source.pipe(uploaderStream)
                 .on("error", error => {
                     reject(error.message || error);
                 })

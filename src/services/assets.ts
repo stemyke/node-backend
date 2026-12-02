@@ -170,6 +170,10 @@ export class Assets implements IAssetDrivers {
                 extension: fileType.ext,
                 metadata,
             });
+            stream.on("error", error => {
+                uploaderStream.destroy(error);
+                reject(error.message || error);
+            });
             stream.pipe(uploaderStream)
                 .on("error", error => {
                     reject(error.message || error);
